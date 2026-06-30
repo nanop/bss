@@ -1,0 +1,816 @@
+// ==UserScript==
+// @name         BSS Billing Texter — Jackrabbit → Zapier v5.0
+// @namespace    http://tampermonkey.net/
+// @version      5.0
+// @description  Pulls active families (balance > $5) from Jackrabbit jr4.0 API, supports exclusion by kid name or family last name with preview/approve modal, sends to Zapier webhook which fires RingCentral texts.
+// @author       BSS Brentwood-Antioch
+// @match        https://app.jackrabbitclass.com/*
+// @grant        GM_xmlhttpRequest
+// @grant        GM_addStyle
+// @connect      hooks.zapier.com
+// @connect      app.jackrabbitclass.com
+// @run-at       document-idle
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  // ═══════════════════════════════════════════════════
+  //  CONFIG
+  // ═══════════════════════════════════════════════════
+  const CONFIG = {
+    zapierWebhookUrl: 'https://hooks.zapier.com/hooks/catch/19613460/4y9wah9/',
+    minBalance: 5,
+    messageTemplate: `Greetings, Swim Family! March is making waves, and your British Swim School of Brentwood-Antioch tuition is coming up. You can dip into details anytime in the Parent Portal or app. If your swimmer attends Mondays, Tuesdays, or Wednesdays, March includes a 5th lesson since it's a longer month with no closed holidays. Daylight Saving Time starts Sun, March 8th, so spring forward one hour! Need to adjust your schedule, plan a vacation, or chat billing? Text us anytime. Your card on file will be charged {{BALANCE}} at 9 PM on Friday, February 27th.`,
+  };
+
+  // ═══════════════════════════════════════════════════
+  //  STYLES
+  // ═══════════════════════════════════════════════════
+  GM_addStyle(`
+    #bss-panel {
+      position:fixed;bottom:24px;right:24px;width:440px;
+      background:#0a1628;color:#e2eaf6;font-family:'Courier New',monospace;
+      border:2px solid #1d9bf0;border-radius:14px;
+      box-shadow:0 0 40px rgba(29,155,240,0.25),0 8px 32px rgba(0,0,0,0.6);
+      z-index:999999;overflow:hidden;
+    }
+    #bss-header {
+      background:linear-gradient(135deg,#1d9bf0,#0d5fa8);
+      padding:13px 16px;display:flex;justify-content:space-between;align-items:center;user-select:none;
+    }
+    #bss-htitle{font-size:13px;font-weight:bold;letter-spacing:1.5px;}
+    #bss-hsub{font-size:10px;opacity:.75;margin-top:2px;}
+    #bss-tog{background:none;border:none;color:#fff;font-size:14px;cursor:pointer;padding:0;}
+    #bss-body{padding:16px;}
+    #bss-stats{display:flex;gap:8px;margin-bottom:14px;}
+    .bss-stat{flex:1;background:#060f1e;border:1px solid #1d9bf020;border-radius:8px;padding:10px 6px;text-align:center;}
+    .bss-stat .num{font-size:22px;font-weight:bold;color:#1d9bf0;line-height:1;}
+    .bss-stat .lbl{font-size:9px;opacity:.55;margin-top:4px;letter-spacing:1px;}
+    #bss-pw{background:#060f1e;border-radius:4px;height:5px;margin-bottom:14px;overflow:hidden;}
+    #bss-pb{height:100%;width:0%;background:linear-gradient(90deg,#1d9bf0,#7bcfff);border-radius:4px;transition:width .5s;}
+    #bss-log{background:#060f1e;border:1px solid #1d9bf015;border-radius:8px;height:130px;overflow-y:auto;padding:10px;margin-bottom:14px;font-size:11px;line-height:1.7;}
+    #bss-log .ok{color:#4ade80;} #bss-log .warn{color:#fbbf24;} #bss-log .err{color:#f87171;} #bss-log .info{color:#93c5fd;} #bss-log .dbg{color:#c084fc;}
+    .bss-lbl{font-size:10px;opacity:.55;letter-spacing:1px;margin-bottom:4px;}
+    .bss-inp{width:100%;box-sizing:border-box;background:#060f1e;border:1px solid #1d9bf030;border-radius:8px;color:#e2eaf6;font-family:'Courier New',monospace;font-size:11px;padding:8px;margin-bottom:14px;}
+    textarea.bss-inp{resize:vertical;height:72px;line-height:1.5;}
+    .bss-inp:focus{outline:none;border-color:#1d9bf0;}
+    .bss-btn{display:block;width:100%;padding:10px;border:none;border-radius:8px;font-family:'Courier New',monospace;font-size:12px;font-weight:bold;letter-spacing:1px;cursor:pointer;margin-bottom:8px;transition:opacity .2s,transform .1s;}
+    .bss-btn:hover:not(:disabled){opacity:.88;transform:translateY(-1px);}
+    .bss-btn:disabled{opacity:.35;cursor:not-allowed;}
+    .b-blue{background:#1d9bf0;color:#fff;} .b-green{background:#22c55e;color:#fff;} .b-red{background:#ef4444;color:#fff;} .b-orange{background:#f97316;color:#fff;} .b-gray{background:#1e3352;color:#93c5fd;} .b-teal{background:#0d9488;color:#fff;}
+    .bss-row{display:flex;gap:8px;} .bss-row .bss-btn{flex:1;}
+    .tok-ok{color:#4ade80;font-size:10px;margin-bottom:10px;} .tok-bad{color:#f87171;font-size:10px;margin-bottom:10px;}
+    .b-purple{background:#9333ea;color:#fff;}
+    .bss-divider{border:none;border-top:1px solid #1d9bf020;margin:10px 0 14px;}
+    #bss-test-phone{border-radius:8px;}
+    .test-badge{display:inline-block;background:#9333ea22;color:#c084fc;border:1px solid #9333ea40;border-radius:4px;font-size:9px;padding:2px 6px;letter-spacing:1px;margin-left:6px;vertical-align:middle;}
+
+    /* ── EXCLUSION MODAL ── */
+    #bss-modal-overlay {
+      display:none;position:fixed;inset:0;background:rgba(0,0,0,.75);z-index:1000000;
+      align-items:center;justify-content:center;
+    }
+    #bss-modal-overlay.open{display:flex;}
+    #bss-modal {
+      background:#0a1628;border:2px solid #f97316;border-radius:14px;
+      width:600px;max-width:90vw;max-height:80vh;display:flex;flex-direction:column;
+      box-shadow:0 0 40px rgba(249,115,22,.3);overflow:hidden;
+      font-family:'Courier New',monospace;color:#e2eaf6;
+    }
+    #bss-modal-header {
+      background:linear-gradient(135deg,#f97316,#c2410c);
+      padding:14px 18px;display:flex;justify-content:space-between;align-items:center;
+    }
+    #bss-modal-header h3{margin:0;font-size:14px;letter-spacing:1px;}
+    #bss-modal-header small{font-size:10px;opacity:.8;}
+    #bss-modal-body{padding:16px;overflow-y:auto;flex:1;}
+    #bss-modal-body p{font-size:12px;color:#93c5fd;margin:0 0 12px;}
+
+    .excl-row {
+      display:flex;align-items:center;gap:10px;padding:9px 12px;
+      background:#060f1e;border:1px solid #1d9bf015;border-radius:8px;margin-bottom:8px;
+      transition:background .15s;
+    }
+    .excl-row.excluded{background:#2a0f0f;border-color:#ef444430;}
+    .excl-row.included{background:#0a2010;border-color:#22c55e30;}
+    .excl-family{flex:1;font-size:12px;font-weight:bold;}
+    .excl-kids{font-size:10px;color:#94a3b8;flex:1;}
+    .excl-bal{font-size:12px;color:#f97316;width:60px;text-align:right;}
+    .excl-match{font-size:10px;color:#fbbf24;width:120px;text-align:center;}
+    .excl-toggle{
+      background:none;border:2px solid #ef4444;color:#ef4444;border-radius:6px;
+      font-family:'Courier New',monospace;font-size:11px;font-weight:bold;
+      padding:4px 10px;cursor:pointer;white-space:nowrap;transition:all .15s;
+    }
+    .excl-toggle.keeping{border-color:#22c55e;color:#22c55e;}
+    .excl-toggle:hover{opacity:.8;}
+
+    #bss-modal-footer {
+      padding:14px 16px;border-top:1px solid #1d9bf020;
+      display:flex;gap:10px;justify-content:space-between;align-items:center;
+    }
+    #bss-modal-footer .summary{font-size:11px;color:#93c5fd;}
+    .modal-btn{
+      padding:10px 20px;border:none;border-radius:8px;font-family:'Courier New',monospace;
+      font-size:12px;font-weight:bold;cursor:pointer;letter-spacing:1px;
+    }
+    .modal-btn-confirm{background:#22c55e;color:#fff;}
+    .modal-btn-cancel {background:#1e3352;color:#93c5fd;}
+    .modal-btn:hover{opacity:.85;}
+
+    #excl-search {
+      width:100%;box-sizing:border-box;background:#060f1e;border:1px solid #f9731640;
+      border-radius:8px;color:#e2eaf6;font-family:'Courier New',monospace;font-size:11px;
+      padding:8px 10px;margin-bottom:12px;
+    }
+    #excl-search:focus{outline:none;border-color:#f97316;}
+  `);
+
+  // ═══════════════════════════════════════════════════
+  //  STATE
+  // ═══════════════════════════════════════════════════
+  let families        = [];   // all loaded families
+  let excludedIndices = new Set(); // indices into families[] that are excluded
+  let isSending       = false;
+
+  // ═══════════════════════════════════════════════════
+  //  CSRF TOKEN
+  // ═══════════════════════════════════════════════════
+  function getCSRFToken() {
+    const input = document.querySelector('input[name="__RequestVerificationToken"]');
+    if (input?.value) return input.value;
+    const meta  = document.querySelector('meta[name="__RequestVerificationToken"]');
+    if (meta?.content) return meta.content;
+    const match = document.cookie.match(/__RequestVerificationToken[^=]*=([^;]+)/);
+    if (match) return decodeURIComponent(match[1]);
+    for (const s of document.querySelectorAll('script:not([src])')) {
+      const m = s.textContent.match(/["']__RequestVerificationToken["']\s*[,:]\s*["']([A-Za-z0-9_\-]{20,})["']/);
+      if (m) return m[1];
+    }
+    return null;
+  }
+
+  // ═══════════════════════════════════════════════════
+  //  BUILD MAIN PANEL
+  // ═══════════════════════════════════════════════════
+  function buildPanel() {
+    if (document.getElementById('bss-panel')) return;
+    const token = getCSRFToken();
+    const tokHtml = token
+      ? `<div class="tok-ok">✓ CSRF token found</div>`
+      : `<div class="tok-bad">⚠ Navigate to jr4.0/Family/AllFamilies first</div>`;
+
+    const p = document.createElement('div');
+    p.id = 'bss-panel';
+    p.innerHTML = `
+      <div id="bss-header">
+        <div><div id="bss-htitle">🏊 BSS BILLING TEXTER</div><div id="bss-hsub">Jackrabbit jr4.0 → Zapier → RingCentral</div></div>
+        <button id="bss-tog">▼</button>
+      </div>
+      <div id="bss-body">
+        ${tokHtml}
+        <div class="bss-lbl">ZAPIER WEBHOOK URL</div>
+        <input class="bss-inp" id="bss-url" type="text" placeholder="https://hooks.zapier.com/hooks/catch/..." value="${CONFIG.zapierWebhookUrl}">
+
+        <div class="bss-lbl">EXCLUSION LIST — kid names or family last names, comma-separated</div>
+        <input class="bss-inp" id="bss-excl" type="text" placeholder='e.g. Hans, Tu, Kabir, Sahib, Rosengren'>
+
+        <div class="bss-lbl">MONTHLY MESSAGE — use {{BALANCE}} for the dollar amount</div>
+        <textarea class="bss-inp" id="bss-msg">${CONFIG.messageTemplate}</textarea>
+
+        <div id="bss-stats">
+          <div class="bss-stat"><div class="num" id="s-tot">0</div><div class="lbl">LOADED</div></div>
+          <div class="bss-stat"><div class="num" id="s-exc">0</div><div class="lbl">EXCLUDED</div></div>
+          <div class="bss-stat"><div class="num" id="s-snt">0</div><div class="lbl">SENT</div></div>
+          <div class="bss-stat"><div class="num" id="s-fin">0</div><div class="lbl">FINAL</div></div>
+        </div>
+        <div id="bss-pw"><div id="bss-pb"></div></div>
+        <div id="bss-log"><span class="info">Ready. Fill in exclusions (optional), then click Load.</span></div>
+
+        <button class="bss-btn b-blue"   id="btn-load">① LOAD FAMILIES FROM JACKRABBIT</button>
+        <button class="bss-btn b-orange" id="btn-excl" disabled>👁 PREVIEW &amp; APPROVE EXCLUSIONS</button>
+        <button class="bss-btn b-green"  id="btn-send" disabled>② SEND TO ZAPIER</button>
+        <button class="bss-btn b-teal"   id="btn-dl"   disabled>⬇ DOWNLOAD CSV (phone, message)</button>
+
+        <div class="bss-divider"></div>
+        <div class="bss-lbl">TEST SEND — sends message to one number only (uses $99.99 as balance)</div>
+        <div class="bss-row" style="margin-bottom:8px">
+          <input class="bss-inp" id="bss-test-phone" type="tel"
+            placeholder="+1 (925) 000-0000" style="margin-bottom:0;flex:1;">
+          <button class="bss-btn b-purple" id="btn-test" style="margin-bottom:0;width:auto;padding:8px 14px;flex-shrink:0;">
+            🧪 SEND TEST
+          </button>
+        </div>
+
+        <div class="bss-row">
+          <button class="bss-btn b-gray" id="btn-prev">📋 PREVIEW MSG</button>
+          <button class="bss-btn b-red"  id="btn-rst">✕ RESET</button>
+        </div>
+      </div>`;
+    document.body.appendChild(p);
+
+    // Build exclusion modal
+    buildModal();
+
+    document.getElementById('bss-header').addEventListener('click', e => {
+      if (e.target.closest('.bss-inp,.bss-btn')) return;
+      const b = document.getElementById('bss-body');
+      const t = document.getElementById('bss-tog');
+      b.style.display = b.style.display === 'none' ? 'block' : 'none';
+      t.textContent   = b.style.display === 'none' ? '▲' : '▼';
+    });
+
+    document.getElementById('btn-load').onclick = loadFamilies;
+    document.getElementById('btn-excl').onclick = openExclusionModal;
+    document.getElementById('btn-send').onclick = sendToZapier;
+    document.getElementById('btn-dl').onclick   = downloadCSV;
+    document.getElementById('btn-test').onclick = sendTest;
+    document.getElementById('btn-prev').onclick = preview;
+    document.getElementById('btn-rst').onclick  = reset;
+  }
+
+  // ═══════════════════════════════════════════════════
+  //  EXCLUSION MODAL
+  // ═══════════════════════════════════════════════════
+  function buildModal() {
+    const overlay = document.createElement('div');
+    overlay.id = 'bss-modal-overlay';
+    overlay.innerHTML = `
+      <div id="bss-modal">
+        <div id="bss-modal-header">
+          <div>
+            <h3>👁 EXCLUSION PREVIEW</h3>
+            <small>Review matches — toggle each one to include or exclude</small>
+          </div>
+        </div>
+        <div id="bss-modal-body">
+          <p id="bss-modal-desc"></p>
+          <input id="excl-search" placeholder="Search families…" type="text">
+          <div id="excl-list"></div>
+        </div>
+        <div id="bss-modal-footer">
+          <div class="summary" id="excl-summary"></div>
+          <div style="display:flex;gap:8px;">
+            <button class="modal-btn modal-btn-cancel" id="modal-cancel">CANCEL</button>
+            <button class="modal-btn modal-btn-confirm" id="modal-confirm">✓ CONFIRM &amp; CLOSE</button>
+          </div>
+        </div>
+      </div>`;
+    document.body.appendChild(overlay);
+
+    document.getElementById('modal-cancel').onclick  = closeModal;
+    document.getElementById('modal-confirm').onclick = confirmExclusions;
+    document.getElementById('excl-search').oninput   = filterModalList;
+
+    // Close on overlay click outside modal
+    overlay.addEventListener('click', e => { if (e.target === overlay) closeModal(); });
+  }
+
+  function openExclusionModal() {
+    if (families.length === 0) { log('Load families first.', 'warn'); return; }
+
+    const terms = parseExclusionTerms();
+
+    // Auto-match based on terms — mark as excluded by default
+    // User can then toggle each one
+    excludedIndices = new Set();
+
+    families.forEach((f, i) => {
+      if (terms.length > 0 && matchesExclusion(f, terms)) {
+        excludedIndices.add(i);
+      }
+    });
+
+    renderModalList(families, terms);
+    updateModalSummary();
+
+    const desc = document.getElementById('bss-modal-desc');
+    if (terms.length === 0) {
+      desc.textContent = 'No exclusion terms entered. All families are included. You can still manually exclude any family below.';
+    } else {
+      desc.textContent = `Exclusion terms: ${terms.map(t => '"' + t + '"').join(', ')} — matched families are pre-marked for exclusion. Toggle any row to change.`;
+    }
+
+    document.getElementById('excl-search').value = '';
+    document.getElementById('bss-modal-overlay').classList.add('open');
+  }
+
+  function closeModal() {
+    document.getElementById('bss-modal-overlay').classList.remove('open');
+  }
+
+  function confirmExclusions() {
+    const excCount = excludedIndices.size;
+    const finCount = families.length - excCount;
+    log(`Exclusions confirmed: ${excCount} excluded, ${finCount} will be sent.`, 'ok');
+    updateStats();
+    closeModal();
+    // Enable send only if there are families to send
+    document.getElementById('btn-send').disabled = finCount === 0;
+  }
+
+  function renderModalList(source, terms, filter = '') {
+    const list = document.getElementById('excl-list');
+    list.innerHTML = '';
+
+    const lowerFilter = filter.toLowerCase();
+
+    source.forEach((f, i) => {
+      // Apply search filter
+      if (lowerFilter) {
+        const haystack = (f.familyName + ' ' + f.kids).toLowerCase();
+        if (!haystack.includes(lowerFilter)) return;
+      }
+
+      const isExcluded = excludedIndices.has(i);
+      const matchReason = terms.length > 0 ? getMatchReason(f, terms) : '';
+
+      const row = document.createElement('div');
+      row.className = `excl-row ${isExcluded ? 'excluded' : 'included'}`;
+      row.dataset.idx = i;
+      row.innerHTML = `
+        <div class="excl-family">${esc(f.familyName)}</div>
+        <div class="excl-kids">👶 ${esc(f.kids || '—')}</div>
+        <div class="excl-bal">$${f.balance}</div>
+        <div class="excl-match">${matchReason ? `<span style="color:#fbbf24">↑ ${esc(matchReason)}</span>` : ''}</div>
+        <button class="excl-toggle ${isExcluded ? '' : 'keeping'}" data-idx="${i}">
+          ${isExcluded ? '✕ EXCLUDED' : '✓ INCLUDE'}
+        </button>`;
+
+      row.querySelector('.excl-toggle').addEventListener('click', () => {
+        if (excludedIndices.has(i)) {
+          excludedIndices.delete(i);
+        } else {
+          excludedIndices.add(i);
+        }
+        // Re-render just this row
+        const newExcluded = excludedIndices.has(i);
+        row.className = `excl-row ${newExcluded ? 'excluded' : 'included'}`;
+        const btn = row.querySelector('.excl-toggle');
+        btn.textContent = newExcluded ? '✕ EXCLUDED' : '✓ INCLUDE';
+        btn.className   = `excl-toggle ${newExcluded ? '' : 'keeping'}`;
+        updateModalSummary();
+      });
+
+      list.appendChild(row);
+    });
+
+    if (list.children.length === 0) {
+      list.innerHTML = '<div style="color:#64748b;text-align:center;padding:20px;">No families match your search.</div>';
+    }
+  }
+
+  function filterModalList() {
+    const filter = document.getElementById('excl-search').value;
+    const terms  = parseExclusionTerms();
+    renderModalList(families, terms, filter);
+  }
+
+  function updateModalSummary() {
+    const excl = excludedIndices.size;
+    const fin  = families.length - excl;
+    const el   = document.getElementById('excl-summary');
+    if (el) el.innerHTML = `<span style="color:#ef4444">${excl} excluded</span> &nbsp;·&nbsp; <span style="color:#22c55e">${fin} will be sent</span>`;
+  }
+
+  // ═══════════════════════════════════════════════════
+  //  EXCLUSION HELPERS
+  // ═══════════════════════════════════════════════════
+  function parseExclusionTerms() {
+    const raw = (document.getElementById('bss-excl')?.value || '').trim();
+    if (!raw) return [];
+    return raw.split(',').map(t => t.trim().toLowerCase()).filter(Boolean);
+  }
+
+  function matchesExclusion(family, terms) {
+    return !!getMatchReason(family, terms);
+  }
+
+  function getMatchReason(family, terms) {
+    const lName = family.familyName.toLowerCase();
+    const lKids = (family.kids || '').toLowerCase();
+
+    for (const term of terms) {
+      // Match family last name (exact word match to avoid partial hits)
+      if (lName === term || lName.includes(term)) return `family: "${family.familyName}"`;
+      // Match any kid name
+      const kidNames = lKids.split(',').map(k => k.trim());
+      for (const kid of kidNames) {
+        if (kid === term || kid.includes(term)) return `kid: "${kid}"`;
+      }
+    }
+    return '';
+  }
+
+  // ═══════════════════════════════════════════════════
+  //  STATS
+  // ═══════════════════════════════════════════════════
+  function updateStats() {
+    const tot = families.length;
+    const exc = excludedIndices.size;
+    const fin = tot - exc;
+    const s   = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+    s('s-tot', tot); s('s-exc', exc); s('s-snt', 0); s('s-fin', fin);
+    const pb = document.getElementById('bss-pb');
+    if (pb) pb.style.width = '0%';
+  }
+
+  // ═══════════════════════════════════════════════════
+  //  LOGGING
+  // ═══════════════════════════════════════════════════
+  function log(msg, type = 'info') {
+    const el = document.getElementById('bss-log');
+    if (!el) return;
+    const d = document.createElement('div');
+    d.className = type;
+    d.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+    el.appendChild(d);
+    el.scrollTop = el.scrollHeight;
+  }
+
+  function esc(s) {
+    return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  }
+
+  // ═══════════════════════════════════════════════════
+  //  JACKRABBIT API CALL
+  // ═══════════════════════════════════════════════════
+  function callJackrabbitAPI() {
+    return new Promise((resolve, reject) => {
+      const token = getCSRFToken();
+      if (!token) {
+        reject(new Error('No CSRF token. Navigate to jr4.0/Family/AllFamilies first.'));
+        return;
+      }
+      const body = [
+        'sort=', 'page=1', 'pageSize=500', 'group=',
+        `filter=Balance~gte~${CONFIG.minBalance}`,
+        'AdditionalFilters.Status.dataKey=Status',
+        'AdditionalFilters.Status.values%5B0%5D.value=Active',
+        'AdditionalFilters.Status.values%5B0%5D.operator=eq',
+        'AdditionalFilters.Status.valuesLogic=or',
+        'AdditionalFilters.Status.handlingType=Custom',
+        'forceRefresh=false',
+      ].join('&');
+
+      GM_xmlhttpRequest({
+        method: 'POST',
+        url: 'https://app.jackrabbitclass.com/jr4.0/api/families/getfamilies',
+        headers: {
+          '__requestverificationtoken':     token,
+          '__requestverificationtokencore': token,
+          'Content-Type':   'application/x-www-form-urlencoded; charset=UTF-8',
+          'Accept':         'application/json, text/javascript, */*; q=0.01',
+          'X-Requested-With': 'XMLHttpRequest',
+          'Origin':   'https://app.jackrabbitclass.com',
+          'Referer':  'https://app.jackrabbitclass.com/jr4.0/Family/AllFamilies',
+        },
+        data: body,
+        onload(r) {
+          if (r.status < 200 || r.status >= 300) {
+            reject(new Error(`HTTP ${r.status}: ${r.responseText.substring(0,200)}`)); return;
+          }
+          try { resolve(JSON.parse(r.responseText)); }
+          catch(e) { reject(new Error('Not JSON: ' + r.responseText.substring(0,200))); }
+        },
+        onerror(e) { reject(new Error('Network error: ' + JSON.stringify(e))); },
+      });
+    });
+  }
+
+  // ═══════════════════════════════════════════════════
+  //  NORMALIZE FAMILIES
+  //  Confirmed fields: Data[], FamilyName, Balance, Status,
+  //  BillingContact.CellPhone, HomePhone, Students[].FirstName
+  // ═══════════════════════════════════════════════════
+  function normalizeFamilies(raw) {
+    const arr = raw.Data || raw.data || [];
+    if (!Array.isArray(arr) || arr.length === 0) {
+      log(`Response keys: ${Object.keys(raw).join(', ')}`, 'warn');
+      return [];
+    }
+    log(`Raw array: ${arr.length} records`, 'info');
+
+    const out = []; let skBal=0, skStat=0, skMiss=0;
+    for (const item of arr) {
+      const name   = item.FamilyName || '';
+      const status = item.Status     || 'Active';
+      const bal    = parseFloat(item.Balance) || 0;
+      const bc     = item.BillingContact || {};
+      const phone  = bc.CellPhone || bc.HomePhone || item.HomePhone || '';
+      // Kid names from Students array
+      const kids   = (item.Students || []).map(s => s.FirstName).filter(Boolean).join(', ');
+
+      if (!status.toLowerCase().includes('active')) { skStat++; continue; }
+      if (bal <= CONFIG.minBalance)                 { skBal++;  continue; }
+      if (!name || !phone)                          { skMiss++; continue; }
+
+      out.push({ familyName: name.trim(), phone: fmtPhone(phone), balance: bal.toFixed(2), kids });
+    }
+    log(`Qualify: ${out.length} | Low bal: ${skBal} | Inactive: ${skStat} | Missing: ${skMiss}`, 'info');
+    return out;
+  }
+
+  function fmtPhone(raw) {
+    const d = raw.toString().replace(/\D/g,'');
+    if (d.length===10) return '+1'+d;
+    if (d.length===11 && d.startsWith('1')) return '+'+d;
+    return d ? '+'+d : '';
+  }
+
+  // ═══════════════════════════════════════════════════
+  //  ① LOAD FAMILIES
+  // ═══════════════════════════════════════════════════
+  async function loadFamilies() {
+    log('Calling /jr4.0/api/families/getfamilies…', 'info');
+    document.getElementById('btn-load').disabled = true;
+    document.getElementById('btn-excl').disabled = true;
+    document.getElementById('btn-send').disabled = true;
+
+    try {
+      const raw = await callJackrabbitAPI();
+      log(`API: Total=${raw.Total}, AllRecordsTotal=${raw.AllRecordsTotal}`, 'info');
+      families        = normalizeFamilies(raw);
+      excludedIndices = new Set();
+
+      if (families.length === 0) {
+        log('No qualifying families found.', 'warn');
+        log('Make sure you are on jr4.0/Family/AllFamilies', 'warn');
+      } else {
+        // Auto-apply any exclusions already typed
+        const terms = parseExclusionTerms();
+        if (terms.length > 0) {
+          families.forEach((f, i) => { if (matchesExclusion(f, terms)) excludedIndices.add(i); });
+          log(`Auto-matched ${excludedIndices.size} exclusions from your list.`, 'warn');
+        }
+        log(`✓ ${families.length} families loaded. ${excludedIndices.size} pre-excluded.`, 'ok');
+        families.slice(0,3).forEach(f => log(`  · ${f.familyName} | ${f.kids} | $${f.balance}`, 'info'));
+        if (families.length > 3) log(`  … and ${families.length-3} more`, 'info');
+        updateStats();
+        document.getElementById('btn-excl').disabled = false;
+        document.getElementById('btn-dl').disabled   = false;
+        document.getElementById('btn-send').disabled = (families.length - excludedIndices.size) === 0;
+        if (terms.length > 0) log(`Click "Preview & Approve Exclusions" to review the matches.`, 'warn');
+      }
+    } catch(err) {
+      log('Error: ' + err.message, 'err');
+      log('Navigate to jr4.0/Family/AllFamilies first, then retry.', 'warn');
+    }
+    document.getElementById('btn-load').disabled = false;
+  }
+
+  // ═══════════════════════════════════════════════════
+  //  ② SEND TO ZAPIER — one POST per family so Zapier
+  //  Catch Hook fires individually and fields map cleanly
+  //  into the RingCentral Send SMS step.
+  // ═══════════════════════════════════════════════════
+  function sendToZapier() {
+    if (isSending || families.length === 0) { log('Nothing to send.', 'warn'); return; }
+
+    const url  = document.getElementById('bss-url').value.trim();
+    const tmpl = document.getElementById('bss-msg').value.trim();
+
+    if (!url.startsWith('https://hooks.zapier.com')) { log('Invalid Zapier webhook URL.', 'err'); return; }
+    if (!tmpl.includes('{{BALANCE}}')) log('⚠ No {{BALANCE}} placeholder in message!', 'warn');
+
+    const toSend = families.filter((_, i) => !excludedIndices.has(i));
+    if (toSend.length === 0) { log('All families are excluded — nothing to send!', 'warn'); return; }
+
+    log(`Sending ${toSend.length} individual POSTs to Zapier (1 per family)…`, 'info');
+    log('Each POST triggers Zapier once → RingCentral fires for each.', 'info');
+
+    isSending = true;
+    document.getElementById('btn-send').disabled = true;
+    document.getElementById('btn-load').disabled = true;
+    document.getElementById('btn-excl').disabled = true;
+
+    let sentCount  = 0;
+    let errCount   = 0;
+    const DELAY_MS = 300; // ms between each POST — keeps Zapier happy
+
+    function postOne(index) {
+      if (index >= toSend.length) {
+        // All done
+        isSending = false;
+        document.getElementById('btn-send').disabled = false;
+        document.getElementById('btn-load').disabled = false;
+        document.getElementById('btn-excl').disabled = false;
+        if (errCount === 0) {
+          log(`✓ All ${sentCount} POSTs sent! Zapier is now firing RingCentral for each.`, 'ok');
+          log('Check Zapier → Task History to monitor.', 'info');
+          document.getElementById('bss-pb').style.width = '100%';
+        } else {
+          log(`Done: ${sentCount} sent, ${errCount} failed. Check Zapier Task History.`, 'warn');
+        }
+        const st = document.getElementById('s-snt'); if (st) st.textContent = sentCount;
+        return;
+      }
+
+      const f = toSend[index];
+      const payload = {
+        familyName:      f.familyName,
+        phone:           f.phone,
+        balance:         f.balance,
+        formattedAmount: '$' + parseFloat(f.balance).toFixed(2),
+        message:         tmpl.replace(/{{BALANCE}}/g, '$' + parseFloat(f.balance).toFixed(2)),
+      };
+
+      // Update progress bar
+      const pct = Math.round((index / toSend.length) * 100);
+      const pb  = document.getElementById('bss-pb');
+      if (pb) pb.style.width = pct + '%';
+
+      GM_xmlhttpRequest({
+        method:  'POST',
+        url,
+        headers: { 'Content-Type': 'application/json' },
+        data:    JSON.stringify(payload),
+        onload(r) {
+          if (r.status >= 200 && r.status < 300) {
+            sentCount++;
+            if (sentCount <= 3 || sentCount % 10 === 0 || sentCount === toSend.length) {
+              log(`[${sentCount}/${toSend.length}] ✓ ${f.familyName} — $${f.balance}`, 'ok');
+            }
+            const st = document.getElementById('s-snt'); if (st) st.textContent = sentCount;
+          } else {
+            errCount++;
+            log(`[${index+1}] ✗ ${f.familyName}: HTTP ${r.status}`, 'err');
+          }
+          // Next family after delay
+          setTimeout(() => postOne(index + 1), DELAY_MS);
+        },
+        onerror(e) {
+          errCount++;
+          log(`[${index+1}] ✗ ${f.familyName}: network error`, 'err');
+          setTimeout(() => postOne(index + 1), DELAY_MS);
+        },
+      });
+    }
+
+    postOne(0); // kick off the chain
+  }
+
+  // ═══════════════════════════════════════════════════
+  //  PREVIEW & RESET
+  // ═══════════════════════════════════════════════════
+  function preview() {
+    const toSend = families.filter((_, i) => !excludedIndices.has(i));
+    if (!toSend.length) { alert('No families loaded (or all excluded).'); return; }
+    const f    = toSend[0];
+    const tmpl = document.getElementById('bss-msg').value;
+    const msg  = tmpl.replace(/\{\{BALANCE\}\}/g, '$' + parseFloat(f.balance).toFixed(2));
+    alert(
+      `PREVIEW — 1st of ${toSend.length} families to be sent\n` +
+      `(${excludedIndices.size} excluded)\n\n` +
+      `Family : ${f.familyName}\nKids   : ${f.kids}\nPhone  : ${f.phone}\nBalance: $${f.balance}\n\n` +
+      `────────────────────────────\n${msg}`
+    );
+  }
+
+  // ═══════════════════════════════════════════════════
+  //  🧪 SEND TEST — fires one POST to Zapier with a
+  //  custom phone number so you can verify the full
+  //  Zapier → RingCentral pipeline before the real send
+  // ═══════════════════════════════════════════════════
+  function sendTest() {
+    const url       = document.getElementById('bss-url').value.trim();
+    const rawPhone  = document.getElementById('bss-test-phone').value.trim();
+    const tmpl      = document.getElementById('bss-msg').value.trim();
+
+    if (!url.startsWith('https://hooks.zapier.com')) {
+      log('Invalid Zapier webhook URL — paste your Catch Hook URL first.', 'err'); return;
+    }
+    if (!rawPhone) {
+      log('Enter a test phone number first.', 'warn'); return;
+    }
+
+    const phone = fmtPhone(rawPhone);
+    if (!phone || phone.replace(/\D/g,'').length < 10) {
+      log('Phone number looks invalid — try format: +19251234567 or (925) 123-4567', 'warn'); return;
+    }
+
+    const testBalance = '99.99';
+    const message     = tmpl.replace(/{{BALANCE}}/g, '$' + testBalance);
+
+    const payload = {
+      familyName:      'TEST FAMILY',
+      phone,
+      balance:         testBalance,
+      formattedAmount: '$' + testBalance,
+      message,
+      _isTest:         true,
+    };
+
+    log(`🧪 Sending TEST to ${phone}…`, 'dbg');
+    document.getElementById('btn-test').disabled = true;
+
+    GM_xmlhttpRequest({
+      method:  'POST',
+      url,
+      headers: { 'Content-Type': 'application/json' },
+      data:    JSON.stringify(payload),
+      onload(r) {
+        if (r.status >= 200 && r.status < 300) {
+          log(`🧪 ✓ Test POST sent to Zapier! Check ${phone} for the text message.`, 'ok');
+          log('If no text arrives: check Zapier Task History and confirm Zap is ON.', 'info');
+        } else {
+          log(`🧪 ✗ Zapier returned HTTP ${r.status}: ${r.responseText.substring(0,120)}`, 'err');
+        }
+        document.getElementById('btn-test').disabled = false;
+      },
+      onerror(e) {
+        log('🧪 ✗ Network error: ' + JSON.stringify(e), 'err');
+        document.getElementById('btn-test').disabled = false;
+      },
+    });
+  }
+
+  // ═══════════════════════════════════════════════════
+  //  DOWNLOAD CSV
+  // ═══════════════════════════════════════════════════
+  function downloadCSV() {
+    const toSend = families.filter((_, i) => !excludedIndices.has(i));
+    if (!toSend.length) { log('No families to download (load first, or all excluded).', 'warn'); return; }
+
+    const tmpl = document.getElementById('bss-msg').value.trim();
+    const rows = ['phone,family_name,kids,balance,message'];
+
+    for (const f of toSend) {
+      const message  = tmpl.replace(/\{\{BALANCE\}\}/g, '$' + parseFloat(f.balance).toFixed(2));
+      const safeName = '"' + f.familyName.replace(/"/g, '""') + '"';
+      const safeKids = '"' + (f.kids || '').replace(/"/g, '""') + '"';
+      const safeMsg  = '"' + message.replace(/"/g, '""') + '"';
+      rows.push(f.phone + ',' + safeName + ',' + safeKids + ',' + f.balance + ',' + safeMsg);
+    }
+
+    const csv  = rows.join('\r\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url  = URL.createObjectURL(blob);
+    const a    = document.createElement('a');
+    a.href     = url;
+    a.download = 'BSS_Billing_' + new Date().toISOString().slice(0, 10) + '.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    log('\u2713 Downloaded CSV with ' + toSend.length + ' rows (' + excludedIndices.size + ' excluded).', 'ok');
+  }
+
+  // ═══════════════════════════════════════════════════
+  //  DOWNLOAD CSV
+  // ═══════════════════════════════════════════════════
+  function downloadCSV() {
+    const toSend = families.filter((_, i) => !excludedIndices.has(i));
+    if (!toSend.length) { log('No families to download (load first, or all excluded).', 'warn'); return; }
+
+    const tmpl = document.getElementById('bss-msg').value.trim();
+    const rows = ['phone,family_name,kids,balance,message'];
+
+    for (const f of toSend) {
+      const message  = tmpl.replace(/{{BALANCE}}/g, '$' + parseFloat(f.balance).toFixed(2));
+      const safeName = '"' + f.familyName.replace(/"/g, '""') + '"';
+      const safeKids = '"' + (f.kids || '').replace(/"/g, '""') + '"';
+      const safeMsg  = '"' + message.replace(/"/g, '""') + '"';
+      rows.push(f.phone + ',' + safeName + ',' + safeKids + ',' + f.balance + ',' + safeMsg);
+    }
+
+    const csv  = rows.join('\r\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url  = URL.createObjectURL(blob);
+    const a    = document.createElement('a');
+    a.href     = url;
+    a.download = 'BSS_Billing_' + new Date().toISOString().slice(0, 10) + '.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    log('\u2713 Downloaded CSV with ' + toSend.length + ' rows (' + excludedIndices.size + ' excluded).', 'ok');
+  }
+
+  function reset() {
+    families=[]; excludedIndices=new Set(); isSending=false;
+    const s=(id,v)=>{const el=document.getElementById(id);if(el)el.textContent=v;};
+    s('s-tot',0);s('s-exc',0);s('s-snt',0);s('s-fin',0);
+    document.getElementById('bss-log').innerHTML='<span class="info">Reset. Ready.</span>';
+    document.getElementById('bss-pb').style.width='0%';
+    document.getElementById('btn-send').disabled=true;
+    document.getElementById('btn-excl').disabled=true;
+    document.getElementById('btn-dl').disabled=true;
+    document.getElementById('btn-load').disabled=false;
+  }
+
+  // ═══════════════════════════════════════════════════
+  //  INIT
+  // ═══════════════════════════════════════════════════
+  function init() {
+    buildPanel();
+    log('BSS Billing Texter v5.0 loaded.', 'ok');
+    log('Fields: FamilyName | Balance | BillingContact.CellPhone | Students[]', 'info');
+    if (!getCSRFToken()) log('⚠ Navigate to jr4.0/Family/AllFamilies to enable token.', 'warn');
+  }
+
+  if (document.readyState === 'complete') { setTimeout(init, 1200); }
+  else { window.addEventListener('load', () => setTimeout(init, 1200)); }
+
+})();
