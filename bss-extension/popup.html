@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BSS Billing Texter</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+
+  <div id="header">
+    <div>
+      <div id="htitle">🏊 BSS BILLING TEXTER</div>
+      <div id="hsub">Jackrabbit → Zapier → RingCentral</div>
+    </div>
+    <div id="tok-status" class="tok-bad">⚠ No token</div>
+  </div>
+
+  <!-- TAB BAR -->
+  <div id="tabs">
+    <button class="tab active" data-tab="billing">💳 BILLING</button>
+    <button class="tab" data-tab="attendance">📋 ATTENDANCE</button>
+    <button class="tab" data-tab="settings">⚙ SETTINGS</button>
+  </div>
+
+  <!-- ══════════════════════════════════════════════
+       TAB: BILLING
+  ══════════════════════════════════════════════ -->
+  <div id="tab-billing" class="tab-panel active">
+
+    <label class="lbl">EXCLUSION LIST — kid names or family last names, comma-separated</label>
+    <input class="inp" id="billing-excl" type="text" placeholder="e.g. Hans, Tu, Kabir, Sahib">
+
+    <label class="lbl">MONTHLY MESSAGE — use {{BALANCE}} for dollar amount</label>
+    <textarea class="inp" id="billing-msg" rows="5"></textarea>
+
+    <div id="billing-stats" class="stats">
+      <div class="stat"><div class="num" id="b-tot">0</div><div class="lbl2">LOADED</div></div>
+      <div class="stat"><div class="num" id="b-exc">0</div><div class="lbl2">EXCLUDED</div></div>
+      <div class="stat"><div class="num" id="b-snt">0</div><div class="lbl2">SENT</div></div>
+      <div class="stat"><div class="num" id="b-fin">0</div><div class="lbl2">FINAL</div></div>
+    </div>
+    <div class="progress-wrap"><div class="progress-bar" id="b-pb"></div></div>
+    <div class="log" id="billing-log"><span class="info">Ready. Click Load Families to start.</span></div>
+
+    <button class="btn b-blue"   id="btn-b-load">① LOAD FAMILIES</button>
+    <button class="btn b-orange" id="btn-b-excl" disabled>👁 PREVIEW &amp; APPROVE EXCLUSIONS</button>
+    <button class="btn b-green"  id="btn-b-send" disabled>② SEND BILLING TEXTS</button>
+    <button class="btn b-teal"   id="btn-b-dl"   disabled>⬇ DOWNLOAD CSV</button>
+
+    <div class="divider"></div>
+    <label class="lbl">TEST SEND — verifies Zapier → RingCentral pipeline</label>
+    <div class="row">
+      <input class="inp" id="b-test-phone" type="tel" placeholder="+1 (925) 000-0000" style="margin-bottom:0;flex:1;">
+      <button class="btn b-purple" id="btn-b-test" style="margin-bottom:0;flex-shrink:0;width:auto;padding:8px 12px;">🧪 TEST</button>
+    </div>
+
+    <div class="row" style="margin-top:8px;">
+      <button class="btn b-gray" id="btn-b-prev">📋 PREVIEW</button>
+      <button class="btn b-red"  id="btn-b-rst">✕ RESET</button>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════════════════════════
+       TAB: ATTENDANCE
+  ══════════════════════════════════════════════ -->
+  <div id="tab-attendance" class="tab-panel">
+
+    <label class="lbl">DATE</label>
+    <input class="inp" id="att-date" type="date">
+
+    <label class="lbl">EXCLUDE FAMILIES (optional)</label>
+    <input class="inp" id="att-excl" type="text" placeholder="e.g. Hans, Kabir, Sahib, Tu">
+
+    <label class="lbl">MESSAGE — use {{NAME}} for family name</label>
+    <textarea class="inp" id="att-msg" rows="4" placeholder="Type your message here. Use {{NAME}} to personalize."></textarea>
+
+    <div class="log" id="att-log"><span class="info">Ready. Select a date and click Load.</span></div>
+    <div id="att-count" class="count-display"></div>
+
+    <button class="btn b-blue"   id="btn-a-load">🔍 LOAD FAMILIES FOR THIS DATE</button>
+    <button class="btn b-orange" id="btn-a-excl" disabled>👁 PREVIEW &amp; APPROVE EXCLUSIONS</button>
+    <button class="btn b-green"  id="btn-a-send" disabled>📤 SEND ATTENDANCE TEXTS</button>
+
+    <div class="row" style="margin-top:8px;">
+      <button class="btn b-red" id="btn-a-rst">✕ RESET</button>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════════════════════════
+       TAB: SETTINGS
+  ══════════════════════════════════════════════ -->
+  <div id="tab-settings" class="tab-panel">
+
+    <label class="lbl">ZAPIER WEBHOOK URL</label>
+    <input class="inp" id="cfg-webhook" type="text" placeholder="https://hooks.zapier.com/hooks/catch/...">
+
+    <label class="lbl">JACKRABBIT LOCATION CODE</label>
+    <input class="inp" id="cfg-location" type="text" placeholder="e.g. 24ANT">
+
+    <label class="lbl">MIN BALANCE TO INCLUDE ($)</label>
+    <input class="inp" id="cfg-minbal" type="number" min="0" step="0.01" placeholder="5">
+
+    <label class="lbl">DELAY BETWEEN TEXTS (ms)</label>
+    <input class="inp" id="cfg-delay" type="number" min="1000" step="500" placeholder="6000">
+
+    <button class="btn b-green" id="btn-save-cfg">💾 SAVE SETTINGS</button>
+    <div class="log" id="cfg-log"></div>
+  </div>
+
+  <!-- ══════════════════════════════════════════════
+       EXCLUSION MODAL (shared by both tabs)
+  ══════════════════════════════════════════════ -->
+  <div id="modal-overlay">
+    <div id="modal">
+      <div id="modal-header">
+        <div>
+          <div id="modal-title">👁 EXCLUSION PREVIEW</div>
+          <div id="modal-sub">Toggle each family to include or exclude</div>
+        </div>
+      </div>
+      <div id="modal-body">
+        <p id="modal-desc"></p>
+        <input id="excl-search" type="text" placeholder="Search families…">
+        <div id="excl-list"></div>
+      </div>
+      <div id="modal-footer">
+        <div id="excl-summary"></div>
+        <div class="row" style="gap:8px;">
+          <button class="btn b-gray modal-btn" id="modal-cancel">CANCEL</button>
+          <button class="btn b-green modal-btn" id="modal-confirm">✓ CONFIRM</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
