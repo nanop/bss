@@ -2,34 +2,51 @@
   "manifest_version": 3,
   "name": "BSS Billing Texter",
   "version": "5.0",
-  "description": "BSS Brentwood-Antioch — pulls families from Jackrabbit and sends billing texts via Zapier.",
+  "description": "BSS Brentwood-Antioch \u2014 pulls families from Jackrabbit and sends billing texts via Zapier.",
   "permissions": [
     "storage",
     "activeTab",
-    "scripting"
+    "scripting",
+    "windows"
   ],
   "host_permissions": [
     "https://app.jackrabbitclass.com/*",
     "https://hooks.zapier.com/*"
   ],
   "action": {
-    "default_popup": "popup.html",
     "default_icon": {
-      "16":  "icons/icon16.png",
-      "48":  "icons/icon48.png",
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
       "128": "icons/icon128.png"
     }
   },
   "content_scripts": [
     {
-      "matches": ["https://app.jackrabbitclass.com/*"],
-      "js": ["content.js"],
+      "matches": [
+        "https://app.jackrabbitclass.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://app.jackrabbitclass.com/*"
+      ],
+      "js": [
+        "interceptor.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
     }
   ],
   "icons": {
-    "16":  "icons/icon16.png",
-    "48":  "icons/icon48.png",
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
     "128": "icons/icon128.png"
+  },
+  "background": {
+    "service_worker": "background.js"
   }
 }

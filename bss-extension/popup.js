@@ -82,21 +82,25 @@ async function ensureContentScript(tabId) {
     await chrome.tabs.sendMessage(tabId, { type: 'PING' });
     return; // already alive
   } catch {
-    // Not responding — inject it fresh
+    // Not responding — inject content.js fresh
+    // NOTE: this resets _captured, so we wait longer for page world to re-sync
     await chrome.scripting.executeScript({
       target: { tabId },
       files: ['content.js'],
     });
-    // Give it a moment to register its listener
-    await new Promise(r => setTimeout(r, 300));
+    // Wait longer so bss-get-captured → bss-captured-response round trip completes
+    await new Promise(r => setTimeout(r, 1000));
   }
 }
 
 async function sendToContent(msg) {
   const tab = await getJackrabbitTab();
   if (!tab) throw new Error('No Jackrabbit tab open. Open app.jackrabbitclass.com first.');
+  console.log('[BSS-POPUP] Sending', msg.type, 'to tab', tab.id, tab.url?.slice(0,60));
   await ensureContentScript(tab.id);
-  return chrome.tabs.sendMessage(tab.id, msg);
+  const result = await chrome.tabs.sendMessage(tab.id, msg);
+  console.log('[BSS-POPUP] Response from', msg.type, ':', JSON.stringify(result)?.slice(0,200));
+  return result;
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -174,9 +178,9 @@ function getMatchReason(familyName, kids, terms) {
 function openModal(context) {
   activeModalContext = context;
 
-  const families  = context === 'billing' ? billingFamilies  : attFamilies;
-  const excluded  = context === 'billing' ? billingExcluded  : attExcluded;
-  const termInput = context === 'billing' ? 'billing-excl'   : 'att-excl';
+  const families  = context === 'billing' ? billingFamilies  : context === 'attendance' ? attFamilies  : clsFamilies;
+  const excluded  = context === 'billing' ? billingExcluded  : context === 'attendance' ? attExcluded  : clsExcluded;
+  const termInput = context === 'billing' ? 'billing-excl'   : context === 'attendance' ? 'att-excl'   : 'cls-excl';
   const terms     = parseTerms(termInput);
 
   // Reset exclusions and auto-mark matches
@@ -211,9 +215,9 @@ function closeModal() {
 function renderModalList(filter) {
   const list    = document.getElementById('excl-list');
   const context = activeModalContext;
-  const families = context === 'billing' ? billingFamilies : attFamilies;
-  const excluded = context === 'billing' ? billingExcluded : attExcluded;
-  const termInput = context === 'billing' ? 'billing-excl' : 'att-excl';
+  const families = context === 'billing' ? billingFamilies : context === 'attendance' ? attFamilies : clsFamilies;
+  const excluded = context === 'billing' ? billingExcluded : context === 'attendance' ? attExcluded : clsExcluded;
+  const termInput = context === 'billing' ? 'billing-excl' : context === 'attendance' ? 'att-excl' : 'cls-excl';
   const terms    = parseTerms(termInput);
 
   list.innerHTML = '';
@@ -261,8 +265,8 @@ function renderModalList(filter) {
 
 function updateModalSummary() {
   const context  = activeModalContext;
-  const families = context === 'billing' ? billingFamilies : attFamilies;
-  const excluded = context === 'billing' ? billingExcluded : attExcluded;
+  const families = context === 'billing' ? billingFamilies : context === 'attendance' ? attFamilies : clsFamilies;
+  const excluded = context === 'billing' ? billingExcluded : context === 'attendance' ? attExcluded : clsExcluded;
   const excl     = excluded.size;
   const fin      = families.length - excl;
   document.getElementById('excl-summary').innerHTML =
@@ -271,9 +275,9 @@ function updateModalSummary() {
 
 function confirmModal() {
   const context  = activeModalContext;
-  const families = context === 'billing' ? billingFamilies : attFamilies;
-  const excluded = context === 'billing' ? billingExcluded : attExcluded;
-  const logId    = context === 'billing' ? 'billing-log'   : 'att-log';
+  const families = context === 'billing' ? billingFamilies : context === 'attendance' ? attFamilies : clsFamilies;
+  const excluded = context === 'billing' ? billingExcluded : context === 'attendance' ? attExcluded : clsExcluded;
+  const logId    = context === 'billing' ? 'billing-log'   : context === 'attendance' ? 'att-log'   : 'cls-log';
   const fin      = families.length - excluded.size;
 
   log(logId, `Exclusions confirmed: ${excluded.size} excluded, ${fin} will be sent.`, 'ok');
@@ -281,9 +285,12 @@ function confirmModal() {
   if (context === 'billing') {
     updateBillingStats();
     document.getElementById('btn-b-send').disabled = fin === 0;
-  } else {
+  } else if (context === 'attendance') {
     updateAttCount();
     document.getElementById('btn-a-send').disabled = fin === 0;
+  } else {
+    updateClsCount();
+    document.getElementById('btn-cls-send').disabled = fin === 0;
   }
 
   closeModal();
@@ -526,27 +533,32 @@ async function loadAttFamilies() {
     log('att-log', `${rows.length} student rows. Sample keys: ${Object.keys(rows[0]).join(', ')}`, 'info');
 
     // Deduplicate by phone, collect kid names
+    // Confirmed field names from live API response:
+    // FamilyName, CellPhone, HomePhone, StudentName, ClassName
     const byPhone = new Map();
+    let attSkipped = 0;
+
     for (const row of rows) {
-      const name     = row.FamilyName || row.familyName || row.Family || row.family || row.ParentName || '';
-      const rawPhone = row.HomePhone  || row.homePhone  || row.Phone  || row.phone  || row.CellPhone  || '';
-      const kidName  = row.StudentName || row.studentName || row.Student || row.FirstName || row.firstName || '';
-      if (!name || !rawPhone) continue;
+      const name     = row.FamilyName  || '';
+      const rawPhone = row.CellPhone   || row.HomePhone || '';
+      const kidName  = row.StudentName || row.FirstName || '';
+      if (!name) continue;
+      if (!rawPhone) { attSkipped++; continue; }
       const phone = normalizePhone(rawPhone);
-      if (!phone) continue;
+      if (!phone) { attSkipped++; continue; }
       if (!byPhone.has(phone)) byPhone.set(phone, { name: name.trim(), phone, kidsSet: new Set() });
       if (kidName) byPhone.get(phone).kidsSet.add(kidName.trim());
     }
 
     attFamilies = Array.from(byPhone.values()).map(f => ({
-      name: f.name,
-      familyName: f.name,
-      phone: f.phone,
+      name: f.name, familyName: f.name, phone: f.phone,
       kids: Array.from(f.kidsSet).join(', '),
     }));
 
+    log('att-log', `API rows: ${rows.length} | Unique families: ${attFamilies.length} | No phone: ${attSkipped}`, 'info');
+
     if (!attFamilies.length) {
-      log('att-log', 'No families with phone numbers found. Check sample keys above.', 'warn');
+      log('att-log', 'No families with phone numbers found.', 'warn');
       return;
     }
 
@@ -619,6 +631,248 @@ function resetAtt() {
 }
 
 // ═══════════════════════════════════════════════════════════
+//  ── CLASS TEXTER TAB (intercept-based) ──
+// ═══════════════════════════════════════════════════════════
+
+let clsFamilies = [];
+let clsExcluded = new Set();
+
+// Endpoint map — which captured payload maps to which API endpoint
+const ENDPOINT_MAP = {
+  whoIsHere: 'https://app.jackrabbitclass.com/jr4.0/api/students/GetWhoIsHereGridData',
+  classes:   'https://app.jackrabbitclass.com/jr4.0/api/students/GetWhoIsHereGridData', // use WhoIsHere for family phones
+  families:  'https://app.jackrabbitclass.com/jr4.0/api/families/getfamilies',
+};
+
+function todayForInput() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+}
+
+// Parse a filter string into human-readable summary
+function summariseFilter(body) {
+  try {
+    const params = new URLSearchParams(body);
+    const filter = params.get('filter') || '';
+    const page   = params.get('page') || '1';
+    const date   = params.get('hereDate') || '';
+    const loc    = params.get('location') || '';
+    const parts  = [];
+    if (filter) parts.push(`filter: ${filter}`);
+    if (date)   parts.push(`date: ${date.replace('T00:00','')}`);
+    if (loc)    parts.push(`location: ${loc}`);
+    return parts.length ? parts.join(' | ') : '(no filter — will pull all records)';
+  } catch { return body.slice(0, 120); }
+}
+
+// Check what filters are captured and show them
+async function checkCapturedFilter() {
+  const labelEl = document.getElementById('cls-captured-label');
+  const boxEl   = document.getElementById('cls-captured');
+  log('cls-log', 'Checking what Jackrabbit requests have been captured…', 'info');
+  try {
+    const res = await sendToContent({ type: 'GET_CAPTURED' });
+    if (!res.ok) throw new Error(res.error);
+
+    const { captured } = res;
+    const lines = [];
+    if (captured.whoIsHere) lines.push(`✓ WhoIsHere: ${captured.whoIsHere.summary}`);
+    if (captured.classes)   lines.push(`✓ Classes: ${captured.classes.summary}`);
+    if (captured.families)  lines.push(`✓ Families: ${captured.families.summary}`);
+
+    if (!lines.length) {
+      labelEl.textContent = '⚠ Nothing captured yet — go to WhoIsHereResults in Jackrabbit, apply your filters so the page loads, then check again.';
+      boxEl.className = 'captured-filter no-filter';
+      log('cls-log', 'Nothing captured yet.', 'warn');
+    } else {
+      labelEl.textContent = lines.join(' | ');
+      boxEl.className = 'captured-filter has-filter';
+      log('cls-log', `Captured: ${lines.join(' | ')}`, 'ok');
+      log('cls-log', 'Click Load to replay with pageSize=1000.', 'info');
+    }
+  } catch (err) {
+    log('cls-log', 'Error: ' + err.message, 'err');
+  }
+}
+
+function updateClsCount() {
+  const total   = clsFamilies.length;
+  const excl    = clsExcluded.size;
+  const sending = total - excl;
+  const el = document.getElementById('cls-count');
+  el.innerHTML = excl > 0
+    ? `<strong>${sending}</strong> of <strong>${total}</strong> families will be texted <span class="excl-note">(${excl} excluded)</span>`
+    : total > 0 ? `<strong>${total}</strong> families ready to text` : '';
+}
+
+async function loadClsFamilies() {
+  clsFamilies = []; clsExcluded = new Set();
+  document.getElementById('cls-log').innerHTML = '';
+  document.getElementById('cls-count').textContent = '';
+  document.getElementById('btn-cls-send').disabled = true;
+  document.getElementById('btn-cls-excl').disabled = true;
+
+  // Get captured requests
+  let captured;
+  try {
+    const capRes = await sendToContent({ type: 'GET_CAPTURED' });
+    if (!capRes.ok) throw new Error(capRes.error);
+    captured = capRes.captured;
+  } catch (err) {
+    log('cls-log', 'Error: ' + err.message, 'err');
+    return;
+  }
+
+  if (!captured.whoIsHere && !captured.classes && !captured.families) {
+    log('cls-log', 'Nothing captured yet — go to WhoIsHereResults in Jackrabbit, let it fully load, then click Load here.', 'warn');
+    return;
+  }
+
+  // Pick best source — WhoIsHere has phones, prefer it
+  let body, endpoint, label;
+  if (captured.whoIsHere) {
+    body     = captured.whoIsHere.body;
+    endpoint = 'https://app.jackrabbitclass.com/jr4.0/api/students/GetWhoIsHereGridData';
+    label    = 'WhoIsHere';
+      log('cls-log', `Captured: ${captured.whoIsHere.summary}`, 'info');
+  } else {
+    log('cls-log', 'Nothing captured yet — go to WhoIsHereResults in Jackrabbit, let it fully load, then click Load here.', 'warn');
+    return;
+  }
+
+  // Update display
+  document.getElementById('cls-captured-label').textContent = `✓ ${captured.whoIsHere ? captured.whoIsHere.summary : 'Reading from page URL'}`;
+  document.getElementById('cls-captured').className = 'captured-filter has-filter';
+
+  // Content script reads URL params directly — no need to pass body
+  try {
+    const res = await sendToContent({
+      type: 'REPLAY_CAPTURED',
+    });
+    if (!res.ok) throw new Error(res.error);
+
+    const rows = res.data.Data || res.data.data || [];
+    if (!rows.length) {
+      log('cls-log', '0 rows returned. Try refreshing the filter in Jackrabbit.', 'warn');
+      log('cls-log', 'Raw: ' + JSON.stringify(res.data).slice(0, 200), 'info');
+      return;
+    }
+
+    log('cls-log', `${rows.length} rows. Sample keys: ${Object.keys(rows[0]).join(', ')}`, 'info');
+
+    // Deduplicate by phone
+    // Confirmed field names from live API response:
+    // FamilyName, CellPhone, HomePhone, StudentName, ClassName, FamilyID
+    const byPhone = new Map();
+    const byFamilyId = new Map(); // also dedupe by FamilyID for families with no phone
+
+    let skippedNoName = 0, skippedNoPhone = 0;
+
+    for (const row of rows) {
+      const name      = row.FamilyName  || '';
+      const rawPhone  = row.CellPhone   || row.HomePhone || '';
+      const kidName   = row.StudentName || row.FirstName || '';
+      const className = row.ClassName   || '';
+      const familyId  = row.FamilyID    || '';
+
+      if (!name) { skippedNoName++; continue; }
+      if (!rawPhone) {
+        skippedNoPhone++;
+        log('cls-log', `  ⚠ No phone: ${name}`, 'warn');
+        continue;
+      }
+
+      const phone = normalizePhone(rawPhone);
+      if (!phone) { skippedNoPhone++; continue; }
+
+      if (!byPhone.has(phone)) byPhone.set(phone, { name: name.trim(), phone, kidsSet: new Set(), classSet: new Set() });
+      if (kidName)   byPhone.get(phone).kidsSet.add(kidName.trim());
+      if (className) byPhone.get(phone).classSet.add(className.trim());
+    }
+
+    clsFamilies = Array.from(byPhone.values()).map(f => ({
+      name: f.name, familyName: f.name, phone: f.phone,
+      kids: Array.from(f.kidsSet).join(', '),
+      classes: Array.from(f.classSet).join(', '),
+    }));
+
+    log('cls-log', `API rows: ${rows.length} | Unique families: ${clsFamilies.length} | No phone: ${skippedNoPhone} | No name: ${skippedNoName}`, 'info');
+
+    if (!clsFamilies.length) {
+      log('cls-log', 'No families with phone numbers found.', 'warn');
+      return;
+    }
+
+    log('cls-log', `✓ ${clsFamilies.length} unique families:`, 'ok');
+    clsFamilies.forEach(f => log('cls-log', `  • ${f.name} | ${f.classes || '—'} | ${f.phone}`, 'info'));
+
+    // Auto-apply exclusions
+    const terms = parseTerms('cls-excl');
+    if (terms.length > 0) {
+      clsFamilies.forEach((f, i) => {
+        if (getMatchReason(f.name, f.kids, terms)) clsExcluded.add(i);
+      });
+      if (clsExcluded.size) log('cls-log', `Auto-excluded ${clsExcluded.size} families.`, 'warn');
+    }
+
+    document.getElementById('btn-cls-excl').disabled = false;
+    document.getElementById('btn-cls-send').disabled = (clsFamilies.length - clsExcluded.size) === 0;
+    updateClsCount();
+
+  } catch (err) {
+    log('cls-log', 'Error: ' + err.message, 'err');
+  }
+}
+
+async function sendClsTexts() {
+  const toSend = clsFamilies.filter((_, i) => !clsExcluded.has(i));
+  if (!toSend.length) { log('cls-log', 'No families to send.', 'warn'); return; }
+  const message = document.getElementById('cls-msg').value.trim();
+  if (!message) { log('cls-log', 'Please enter a message.', 'err'); return; }
+  if (!cfg.zapierWebhookUrl.includes('hooks.zapier.com')) {
+    log('cls-log', 'Invalid webhook URL — check Settings.', 'err'); return;
+  }
+
+  document.getElementById('btn-cls-send').disabled = true;
+  log('cls-log', `Sending to ${toSend.length} families…`, 'info');
+
+  let sent = 0, failed = 0;
+  for (let i = 0; i < toSend.length; i++) {
+    const { name, phone, classes } = toSend[i];
+    const personalizedMsg = message
+      .replace(/\{\{NAME\}\}/gi, name)
+      .replace(/\{\{CLASS\}\}/gi, classes || '');
+
+    log('cls-log', `Sending to ${name} (${phone})…`, 'info');
+    try {
+      const res = await fetch(cfg.zapierWebhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone, name, classes, message: personalizedMsg }),
+      });
+      if (res.ok) { log('cls-log', `✓ Sent to ${name}`, 'ok'); sent++; }
+      else        { log('cls-log', `✗ ${name}: HTTP ${res.status}`, 'err'); failed++; }
+    } catch (err) {
+      log('cls-log', `✗ ${name}: ${err.message}`, 'err'); failed++;
+    }
+    if (i < toSend.length - 1) await delay(cfg.delayBetweenTexts);
+  }
+
+  log('cls-log', `─── Done: ${sent} sent, ${failed} failed, ${clsExcluded.size} excluded ───`, failed === 0 ? 'ok' : 'warn');
+  document.getElementById('btn-cls-send').disabled = false;
+}
+
+function resetCls() {
+  clsFamilies = []; clsExcluded = new Set();
+  document.getElementById('cls-log').innerHTML = '<span class="info">Reset. Ready.</span>';
+  document.getElementById('cls-count').textContent = '';
+  document.getElementById('cls-captured-label').textContent = 'No filter captured yet — apply filters in Jackrabbit first.';
+  document.getElementById('cls-captured').className = 'captured-filter';
+  document.getElementById('btn-cls-send').disabled = true;
+  document.getElementById('btn-cls-excl').disabled = true;
+}
+
+// ═══════════════════════════════════════════════════════════
 //  UTILS
 // ═══════════════════════════════════════════════════════════
 function delay(ms) { return new Promise(r => setTimeout(r, ms)); }
@@ -658,6 +912,16 @@ function wireButtons() {
 
   // Settings
   document.getElementById('btn-save-cfg').addEventListener('click', saveSettings);
+
+  // Class Texter (intercept-based)
+  document.getElementById('btn-cls-check').addEventListener('click', checkCapturedFilter);
+  document.getElementById('btn-cls-retrigger').addEventListener('click', async () => {
+    log('cls-log', 'Navigate to WhoIsHereResults in Jackrabbit, let it load, then click Check Captured.', 'info');
+  });
+  document.getElementById('btn-cls-load').addEventListener('click', loadClsFamilies);
+  document.getElementById('btn-cls-excl').addEventListener('click', () => openModal('classes'));
+  document.getElementById('btn-cls-send').addEventListener('click', sendClsTexts);
+  document.getElementById('btn-cls-rst').addEventListener('click', resetCls);
 
   // Modal
   document.getElementById('modal-cancel').addEventListener('click', closeModal);

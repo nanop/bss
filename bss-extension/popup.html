@@ -20,6 +20,7 @@
   <div id="tabs">
     <button class="tab active" data-tab="billing">💳 BILLING</button>
     <button class="tab" data-tab="attendance">📋 ATTENDANCE</button>
+    <button class="tab" data-tab="classes">🎓 BY CLASS</button>
     <button class="tab" data-tab="settings">⚙ SETTINGS</button>
   </div>
 
@@ -73,7 +74,7 @@
     <input class="inp" id="att-excl" type="text" placeholder="e.g. Hans, Kabir, Sahib, Tu">
 
     <label class="lbl">MESSAGE — use {{NAME}} for family name</label>
-    <textarea class="inp" id="att-msg" rows="4" placeholder="Type your message here. Use {{NAME}} to personalize."></textarea>
+    <textarea class="inp" id="att-msg" rows="4" placeholder="Type your message. Use {{NAME}} to personalize."></textarea>
 
     <div class="log" id="att-log"><span class="info">Ready. Select a date and click Load.</span></div>
     <div id="att-count" class="count-display"></div>
@@ -84,6 +85,47 @@
 
     <div class="row" style="margin-top:8px;">
       <button class="btn b-red" id="btn-a-rst">✕ RESET</button>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════════════════════════
+       TAB: BY CLASS
+  ══════════════════════════════════════════════ -->
+  <div id="tab-classes" class="tab-panel">
+
+    <div class="intercept-hint">
+      <div class="hint-icon">🎯</div>
+      <div class="hint-text">
+        <strong>Apply filters in Jackrabbit first</strong><br>
+        Go to <em>AllClasses</em> or <em>WhoIsHereResults</em>, apply your filters
+        (class name, day, instructor, location), then come back and click Load below.
+        The extension reads whatever Jackrabbit last searched for.
+      </div>
+    </div>
+
+    <div id="cls-captured" class="captured-filter">
+      <span id="cls-captured-label">No filter captured yet — apply filters in Jackrabbit first.</span>
+    </div>
+
+    <label class="lbl">EXCLUDE FAMILIES (optional)</label>
+    <input class="inp" id="cls-excl" type="text" placeholder="e.g. Hans, Kabir, Tu">
+
+    <label class="lbl">MESSAGE — use {{NAME}} or {{CLASS}}</label>
+    <textarea class="inp" id="cls-msg" rows="4" placeholder="Your message. {{NAME}} = family name, {{CLASS}} = class name."></textarea>
+
+    <div class="log" id="cls-log"><span class="info">Apply filters in Jackrabbit, then click Load.</span></div>
+    <div id="cls-count" class="count-display"></div>
+
+    <div class="row">
+      <button class="btn b-gray"  id="btn-cls-check" style="flex:1;">🔍 CHECK CAPTURED</button>
+      <button class="btn b-teal"  id="btn-cls-retrigger" style="flex:1;">🔄 RE-CAPTURE</button>
+    </div>
+    <button class="btn b-blue"   id="btn-cls-load">① LOAD FAMILIES FROM JACKRABBIT FILTER</button>
+    <button class="btn b-orange" id="btn-cls-excl" disabled>👁 PREVIEW &amp; APPROVE EXCLUSIONS</button>
+    <button class="btn b-green"  id="btn-cls-send" disabled>📤 SEND CLASS TEXTS</button>
+
+    <div class="row" style="margin-top:8px;">
+      <button class="btn b-red" id="btn-cls-rst">✕ RESET</button>
     </div>
   </div>
 
@@ -109,7 +151,7 @@
   </div>
 
   <!-- ══════════════════════════════════════════════
-       EXCLUSION MODAL (shared by both tabs)
+       EXCLUSION MODAL (shared by all tabs)
   ══════════════════════════════════════════════ -->
   <div id="modal-overlay">
     <div id="modal">
