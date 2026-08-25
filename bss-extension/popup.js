@@ -154,7 +154,10 @@ async function saveSettings() {
 //  EXCLUSION HELPERS (shared)
 // ═══════════════════════════════════════════════════════════
 function parseTerms(inputId) {
-  const raw = document.getElementById(inputId).value.trim();
+  // Exclusion text input removed — exclusions now done via Preview modal only
+  const el = document.getElementById(inputId);
+  if (!el) return [];
+  const raw = el.value.trim();
   if (!raw) return [];
   return raw.split(',').map(t => t.trim().toLowerCase()).filter(Boolean);
 }
@@ -241,7 +244,7 @@ function renderModalList(filter) {
       ${bal ? `<div class="excl-bal">$${esc(bal)}</div>` : '<div></div>'}
       <div class="excl-match">${reason ? `<span>↑ ${esc(reason)}</span>` : ''}</div>
       <button class="excl-toggle ${isExcl ? '' : 'keeping'}" data-idx="${i}">
-        ${isExcl ? '✕ EXCLUDED' : '✓ INCLUDE'}
+        ${isExcl ? '✓ KEEP' : '🚫 EXCLUDE'}
       </button>`;
 
     row.querySelector('.excl-toggle').addEventListener('click', () => {
@@ -250,7 +253,7 @@ function renderModalList(filter) {
       const nowExcl = ex.has(i);
       row.className = `excl-row ${nowExcl ? 'excluded' : 'included'}`;
       const btn = row.querySelector('.excl-toggle');
-      btn.textContent = nowExcl ? '✕ EXCLUDED' : '✓ INCLUDE';
+      btn.textContent = nowExcl ? '✓ KEEP' : '🚫 EXCLUDE';
       btn.className   = `excl-toggle ${nowExcl ? '' : 'keeping'}`;
       updateModalSummary();
     });
@@ -619,6 +622,7 @@ async function sendAttTexts() {
   }
 
   log('att-log', `─── Done: ${sent} sent, ${failed} failed, ${attExcluded.size} excluded ───`, failed === 0 ? 'ok' : 'warn');
+  if (sent > 0) await addHistoryEntry('📋 Attendance', message, toSend.map(f => ({ name: f.name, phone: f.phone })));
   document.getElementById('btn-a-send').disabled = false;
 }
 
@@ -859,6 +863,7 @@ async function sendClsTexts() {
   }
 
   log('cls-log', `─── Done: ${sent} sent, ${failed} failed, ${clsExcluded.size} excluded ───`, failed === 0 ? 'ok' : 'warn');
+  if (sent > 0) await addHistoryEntry('🎓 By Class', message, toSend.map(f => ({ name: f.name, phone: f.phone })));
   document.getElementById('btn-cls-send').disabled = false;
 }
 
@@ -876,6 +881,75 @@ function resetCls() {
 //  UTILS
 // ═══════════════════════════════════════════════════════════
 function delay(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+// ═══════════════════════════════════════════════════════════
+//  HISTORY
+// ═══════════════════════════════════════════════════════════
+
+async function loadHistory() {
+  const stored = await new Promise(r => chrome.storage.local.get(['bssHistory'], r));
+  return stored.bssHistory || [];
+}
+
+async function saveHistory(entries) {
+  await new Promise(r => chrome.storage.local.set({ bssHistory: entries }, r));
+}
+
+async function addHistoryEntry(tabLabel, message, recipients) {
+  const entries = await loadHistory();
+  entries.unshift({
+    id:         Date.now(),
+    tabLabel,
+    message,
+    recipients, // [{ name, phone }]
+    sentAt:     new Date().toLocaleString(),
+    count:      recipients.length,
+  });
+  // Keep last 50 sessions
+  await saveHistory(entries.slice(0, 50));
+  renderHistory();
+}
+
+async function renderHistory() {
+  const entries  = await loadHistory();
+  const listEl   = document.getElementById('history-list');
+  const emptyEl  = document.getElementById('history-empty');
+  listEl.innerHTML = '';
+
+  if (!entries.length) {
+    emptyEl.style.display = 'block';
+    return;
+  }
+  emptyEl.style.display = 'none';
+
+  entries.forEach(entry => {
+    const div = document.createElement('div');
+    div.className = 'history-entry';
+    div.innerHTML = `
+      <div class="history-header">
+        <div class="history-meta">
+          <div class="history-tab-badge">${esc(entry.tabLabel)}</div>
+          <div class="history-time">${esc(entry.sentAt)}</div>
+        </div>
+        <div class="history-count">✓ ${entry.count} sent</div>
+      </div>
+      <div class="history-message">"${esc(entry.message)}"</div>
+      <div class="history-recipients">
+        ${entry.recipients.map(r => `
+          <div class="history-recipient">
+            <span class="family">${esc(r.name)}</span>
+            <span class="phone">${esc(r.phone)}</span>
+          </div>`).join('')}
+      </div>`;
+    listEl.appendChild(div);
+  });
+}
+
+async function clearHistory() {
+  if (!confirm('Clear all send history?')) return;
+  await saveHistory([]);
+  renderHistory();
+}
 
 // ═══════════════════════════════════════════════════════════
 //  TABS
@@ -910,6 +984,9 @@ function wireButtons() {
   document.getElementById('btn-a-send').addEventListener('click', sendAttTexts);
   document.getElementById('btn-a-rst').addEventListener('click', resetAtt);
 
+  // History
+  document.getElementById('btn-history-clear').addEventListener('click', clearHistory);
+
   // Settings
   document.getElementById('btn-save-cfg').addEventListener('click', saveSettings);
 
@@ -940,4 +1017,5 @@ document.addEventListener('DOMContentLoaded', async () => {
   wireButtons();
   await loadSettings();
   checkTokenStatus();
+  renderHistory();
 });

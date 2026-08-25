@@ -21,6 +21,7 @@
     <button class="tab active" data-tab="billing">💳 BILLING</button>
     <button class="tab" data-tab="attendance">📋 ATTENDANCE</button>
     <button class="tab" data-tab="classes">🎓 BY CLASS</button>
+    <button class="tab" data-tab="history">📜 HISTORY</button>
     <button class="tab" data-tab="settings">⚙ SETTINGS</button>
   </div>
 
@@ -29,8 +30,6 @@
   ══════════════════════════════════════════════ -->
   <div id="tab-billing" class="tab-panel active">
 
-    <label class="lbl">EXCLUSION LIST — kid names or family last names, comma-separated</label>
-    <input class="inp" id="billing-excl" type="text" placeholder="e.g. Hans, Tu, Kabir, Sahib">
 
     <label class="lbl">MONTHLY MESSAGE — use {{BALANCE}} for dollar amount</label>
     <textarea class="inp" id="billing-msg" rows="5"></textarea>
@@ -70,8 +69,6 @@
     <label class="lbl">DATE</label>
     <input class="inp" id="att-date" type="date">
 
-    <label class="lbl">EXCLUDE FAMILIES (optional)</label>
-    <input class="inp" id="att-excl" type="text" placeholder="e.g. Hans, Kabir, Sahib, Tu">
 
     <label class="lbl">MESSAGE — use {{NAME}} for family name</label>
     <textarea class="inp" id="att-msg" rows="4" placeholder="Type your message. Use {{NAME}} to personalize."></textarea>
@@ -107,8 +104,6 @@
       <span id="cls-captured-label">No filter captured yet — apply filters in Jackrabbit first.</span>
     </div>
 
-    <label class="lbl">EXCLUDE FAMILIES (optional)</label>
-    <input class="inp" id="cls-excl" type="text" placeholder="e.g. Hans, Kabir, Tu">
 
     <label class="lbl">MESSAGE — use {{NAME}} or {{CLASS}}</label>
     <textarea class="inp" id="cls-msg" rows="4" placeholder="Your message. {{NAME}} = family name, {{CLASS}} = class name."></textarea>
@@ -126,6 +121,19 @@
 
     <div class="row" style="margin-top:8px;">
       <button class="btn b-red" id="btn-cls-rst">✕ RESET</button>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════════════════════════
+       TAB: HISTORY
+  ══════════════════════════════════════════════ -->
+  <div id="tab-history" class="tab-panel">
+    <div id="history-empty" style="text-align:center;color:#888;padding:40px 0;font-size:13px;">
+      No send history yet. Texts you send will appear here.
+    </div>
+    <div id="history-list"></div>
+    <div class="row" style="margin-top:10px;">
+      <button class="btn b-red" id="btn-history-clear">🗑 CLEAR HISTORY</button>
     </div>
   </div>
 
